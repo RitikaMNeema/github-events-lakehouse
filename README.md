@@ -38,36 +38,48 @@ real data and committed, so every number here can be checked.
 ## Architecture
 
 ```mermaid
-flowchart TD
-    SRC["<b>GH Archive</b><br/>hourly .json.gz · public HTTP<br/>every public GitHub event since 2011"]
+flowchart TB
+    SRC["<b>SOURCE</b><br/>GH Archive<br/>hourly .json.gz<br/>3.8M events / day<br/><i>public HTTP · no auth</i>"]
 
-    subgraph INGEST["Ingest"]
-        FETCH["<b>fetch_gharchive.py</b><br/>streams source to object storage<br/>never touches local disk"]
-        MAN[("<b>ingest_manifest</b><br/>Postgres · one row per hour<br/>authority on what landed")]
+    subgraph LAKE["Iceberg Lakehouse on S3"]
+        direction LR
+        BRONZE["<b>BRONZE</b><br/>partition: ingest time<br/>payload kept raw<br/>1 file = 1 partition<br/>atomic per-file redo<br/><i>no typing · no dedup</i>"]
+        SILVER["<b>SILVER</b><br/>partition: event time<br/>typed per event type<br/>MERGE on event_id<br/>quarantine + reasons<br/><i>owns deduplication</i>"]
+        BRONZE -->|"normalise"| SILVER
     end
 
-    subgraph LAKE["Iceberg Lakehouse"]
-        RAW["<b>RAW ZONE</b><br/>immutable, as-delivered gzip<br/>event_date= / hour="]
-        BRONZE["<b>BRONZE</b> · gh_events<br/>PARTITIONED BY ingest_date, ingest_hour<br/>payload kept as raw JSON<br/>one source file = one partition"]
-        SILVER["<b>SILVER</b> · events · commits · quarantine<br/>PARTITIONED BY hours of event_ts<br/>re-keyed to EVENT time · MERGE on event_id"]
-        GOLD["<b>GOLD</b> · fct_events · fct_repo_daily<br/>dim_repo SCD2 · dim_actor Type 1"]
+    CONTRACT["<b>GOLD · CONTRACT</b><br/>fct_events · fct_repo_daily<br/>dim_repo SCD2 · dim_actor T1<br/>SLAs · breaking-change policy<br/><i>33/33 dbt tests green</i>"]
+
+    subgraph ORCH["ORCHESTRATION — two DAGs, two schedules"]
+        direction LR
+        PA["<b>Phase A — ingest</b><br/>hourly · catchup=True<br/>fetch + bronze<br/><i>IS the backfill path</i>"]
+        PB["<b>Phase B — transform</b><br/>daily 02:00<br/>waits for all 24 hours<br/><i>silver then dbt</i>"]
+        GATE["<b>QUALITY GATE</b><br/>blocks before dbt<br/>5 checks · ERROR vs WARN<br/><i>fail = DagRun FAILED</i>"]
+        PA -->|"24 runs"| PB
+        PB -->|"verify"| GATE
     end
 
-    GATE{"<b>quality gate</b><br/>completeness · uniqueness<br/>quarantine rate · drift · freshness"}
-    STOP["dbt never runs<br/>DAG reports FAILED"]
-    EXPIRE["expire_raw.py<br/>four gates · reclaims raw"]
+    SRC --> BRONZE
+    SILVER --> CONTRACT
+    SILVER -.->|"orchestrated by"| PA
 
-    SRC -->|"streamed, no local disk"| FETCH
-    FETCH --> RAW
-    FETCH -.->|"records outcome"| MAN
-    MAN -.->|"which hours exist"| BRONZE
-    RAW -->|"bronze_raw_to_iceberg.py"| BRONZE
-    BRONZE -->|"silver_events.py<br/>normalise · type · quarantine"| SILVER
-    SILVER --> GATE
-    GATE -->|"PASS"| GOLD
-    GATE -->|"FAIL · blocks the build"| STOP
-    BRONZE -.->|"once provably lossless"| EXPIRE
-    EXPIRE -.->|"deletes"| RAW
+    classDef src fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef bronze fill:#fef2f2,stroke:#dc2626,stroke-width:2px,color:#991b1b
+    classDef silver fill:#f0fdf4,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef gold fill:#f8fafc,stroke:#64748b,stroke-width:2px,color:#1e293b
+    classDef phase fill:#eff6ff,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef gate fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+
+    class SRC src
+    class BRONZE bronze
+    class SILVER silver
+    class CONTRACT gold
+    class PA phase
+    class PB phase
+    class GATE gate
+
+    style LAKE fill:#fffbeb,stroke:#ca8a04,stroke-width:2px,color:#713f12
+    style ORCH fill:#f8fafc,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
 ```
 
 <details>
@@ -103,24 +115,44 @@ day-grained target every merge rescanned the whole day. See
 flowchart LR
     subgraph ING["gharchive_ingest · hourly · catchup=True"]
         direction TB
-        F["fetch_raw<br/>SLA 1h"] --> B["raw_to_bronze<br/>idempotent partition overwrite"]
+        F["<b>fetch_raw</b><br/>streams to S3<br/><i>SLA 1h</i>"]
+        B["<b>raw_to_bronze</b><br/>partition overwrite<br/><i>idempotent</i>"]
+        F --> B
     end
 
     subgraph TR["gharchive_transform · 02:00 daily"]
         direction TB
-        W["wait_for_all_hours<br/>ExternalTaskSensor · all 24 hours"]
-        S["bronze_to_silver"]
-        Q{"quality_gate<br/>BLOCKING"}
-        D1["dbt_deps"]
-        D2["dbt_snapshot · SCD2"]
-        D3["dbt_build<br/>models + tests"]
-        E["expire_raw · dry run"]
-        C["compact_tables"]
-        T["throughput_ledger"]
-        W --> S --> Q --> D1 --> D2 --> D3 --> E --> C --> T
+        W["<b>wait_for_all_hours</b><br/>ExternalTaskSensor<br/><i>all 24 or nothing</i>"]
+        S["<b>bronze_to_silver</b><br/>one hour per pass"]
+        Q["<b>quality_gate</b><br/>BLOCKING"]
+        D["<b>dbt</b><br/>deps · snapshot · build"]
+        M["<b>maintenance</b><br/>expire_raw · compact<br/><i>all_success only</i>"]
+        W --> S
+        S --> Q
+        Q --> D
+        D --> M
     end
 
-    ING -.->|"24 successful runs"| W
+    FAIL["<b>gate fails</b><br/>dbt never runs<br/>7 tasks upstream_failed<br/><i>DagRun = FAILED</i>"]
+
+    B -->|"24 successful runs"| W
+    Q -.->|"FAIL"| FAIL
+
+    classDef ok fill:#eff6ff,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef gate fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef bad fill:#fef2f2,stroke:#dc2626,stroke-width:2px,color:#991b1b
+
+    class F ok
+    class B ok
+    class W ok
+    class S ok
+    class D ok
+    class M ok
+    class Q gate
+    class FAIL bad
+
+    style ING fill:#fffbeb,stroke:#ca8a04,stroke-width:2px,color:#713f12
+    style TR fill:#f8fafc,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
 ```
 
 The hourly DAG **is** the backfill mechanism — `catchup=True`, no separate
