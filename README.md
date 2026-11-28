@@ -202,7 +202,7 @@ make all                 # ingest -> bronze -> silver -> dbt -> gate
 ```
 
 `make smoke` is not ceremony. It separates "the stack is misconfigured" from
-"my pipeline logic is wrong", which otherwise fail identically — a missing jar
+"the pipeline logic is wrong", which otherwise fail identically — a missing jar
 and a bad predicate both just produce a stack trace.
 
 | Service | URL | Credentials |
@@ -487,9 +487,10 @@ information, so Iceberg had nothing to prune on and **every hourly merge
 full-scanned the entire accumulated target.** At 6 and 12 hours this was
 merely slow; at 24 it was quadratic and OOM-killed the driver.
 
-I spent three rounds tuning heap size and parallelism first. Each "fix" just
-moved where it died — which is itself the lesson: **OOM is a symptom, and
-tuning memory to fix an O(n²) cost only relocates the failure.**
+Three rounds of heap and parallelism tuning preceded the diagnosis, and each
+only moved where it died — which is the lesson worth keeping: **OOM is a
+symptom, and tuning memory to fix an O(n²) cost relocates the failure rather
+than removing it.**
 
 **Fix, two parts:**
 1. Align the partition grain with the batch grain — `hours(event_ts)` rather
