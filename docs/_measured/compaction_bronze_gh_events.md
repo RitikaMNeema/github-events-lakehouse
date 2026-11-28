@@ -1,6 +1,6 @@
 # Compaction: `bronze.gh_events`
 
-Measured 2026-11-26 07:02 UTC, target file size 128 MB.
+Measured 2026-11-28 20:19 UTC, target file size 128 MB.
 
 | Metric | Before | After |
 |---|---|---|

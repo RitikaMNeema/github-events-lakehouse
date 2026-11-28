@@ -1,10 +1,10 @@
 # Raw-zone retention
 
-**APPLIED** -- 2026-11-25 23:31 UTC, range `2023-06-15T00` .. `2023-06-15T00`.
+**DRY RUN (nothing deleted)** -- 2026-11-28 20:19 UTC, range `2023-06-15T00` .. `2023-06-15T23`.
 
 ## Policy
 
-* Minimum age before expiry: **48h**
+* Minimum age before expiry: **168h**
 * Silver coverage required: **True**
 * Keys explicitly approved for discard: **none**
 
@@ -12,10 +12,10 @@
 
 | Measure | Value |
 |---|---|
-| Source bytes processed (all time, this range) | 62.0 MB |
-| Hours expired | 1 |
-| Bytes reclaimed | 62.0 MB |
-| Raw still retained | 0.0 B |
+| Source bytes processed (all time, this range) | 1.8 GB |
+| Hours expired | 24 |
+| Bytes reclaimed | 1.8 GB |
+| Raw still retained | 1.8 GB |
 | Hours refused | 0 |
 
 ## Refusals

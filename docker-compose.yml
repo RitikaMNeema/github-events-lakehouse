@@ -105,7 +105,7 @@ services:
     # the rest is headroom for metaspace, code cache, direct buffers and
     # thread stacks -- all of which count against the same cgroup limit.
     # A cap is not a reservation; actual idle usage is well under this.
-    mem_limit: 4g
+    mem_limit: 5g
     ports: ["8080:8080"]
     volumes:
       - ./conf/trino/catalog:/etc/trino/catalog:ro
